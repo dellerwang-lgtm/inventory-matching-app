@@ -1,6 +1,6 @@
 # app.py
 # 这是您的 Streamlit 网页应用主文件。
-# 请将此代码完整地保存为 app.py。
+# V2 版: 使用 st.session_state 修复了下载后页面重置的问题。
 
 import streamlit as st
 import pandas as pd
@@ -161,7 +161,7 @@ def generate_report_excel(fulfillment_df, unfulfillment_df, debug_dfs, basename)
 
     # --- 主报告 ---
     main_report_buffer = io.BytesIO()
-    with pd.ExcelWriter(main_report_buffer, engine='openpyxl') as writer:
+    with pd.ExcelWriter(main_report_buffer, engine='openpyxl') as writer: # type: ignore
         fulfillment_df.to_excel(writer, sheet_name='Fulfillment_Report', index=False)
         if not unfulfillment_df.empty:
             unfulfillment_df.to_excel(writer, sheet_name='Unfulfillment_Report', index=False)
@@ -174,7 +174,7 @@ def generate_report_excel(fulfillment_df, unfulfillment_df, debug_dfs, basename)
     debug_filename = None
     if debug_dfs:
         debug_report_buffer = io.BytesIO()
-        with pd.ExcelWriter(debug_report_buffer, engine='openpyxl') as writer:
+        with pd.ExcelWriter(debug_report_buffer, engine='openpyxl') as writer: # type: ignore
             for name, df in debug_dfs.items():
                 if df is not None and not df.empty:
                     df.to_excel(writer, sheet_name=f"DEBUG_{name}", index=False)
@@ -195,6 +195,16 @@ st.set_page_config(
     page_icon="📦",
     layout="wide"
 )
+
+# --- 初始化 Session State ---
+# 这是新添加的部分，用于在页面刷新时保存状态
+if 'processed' not in st.session_state:
+    st.session_state.processed = False
+    st.session_state.main_report_bytes = None
+    st.session_state.main_report_fname = ""
+    st.session_state.debug_report_bytes = None
+    st.session_state.debug_report_fname = ""
+    st.session_state.fulfillment_preview = None
 
 # --- 侧边栏 ---
 with st.sidebar:
@@ -264,40 +274,19 @@ if uploaded_file is not None:
                             "removed_rows": removed_rows_df
                         }
 
+                    # --- 将生成的文件存入 Session State ---
                     main_bytes, main_fname, debug_bytes, debug_fname = generate_report_excel(
                         fulfillment_report, unfulfillment_report, debug_data, output_basename
                     )
                     
+                    st.session_state.processed = True
+                    st.session_state.main_report_bytes = main_bytes
+                    st.session_state.main_report_fname = main_fname
+                    st.session_state.debug_report_bytes = debug_bytes
+                    st.session_state.debug_report_fname = debug_fname
+                    st.session_state.fulfillment_preview = fulfillment_report
+                    
                     st.success("🎉 **处理完成！请在下方下载您的报告。**")
-                    
-                    # --- 结果展示和下载 ---
-                    st.header("第 3 步: 下载报告")
-                    
-                    col1, col2 = st.columns(2)
-                    with col1:
-                        st.download_button(
-                            label="📥 下载主要报告",
-                            data=main_bytes,
-                            file_name=main_fname,
-                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                            use_container_width=True
-                        )
-                    
-                    if debug_mode and debug_bytes:
-                         with col2:
-                            st.download_button(
-                                label="📥 下载 Debug 报告",
-                                data=debug_bytes,
-                                file_name=debug_fname,
-                                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                                use_container_width=True
-                            )
-                    
-                    # 预览满足报告的前10行
-                    if not fulfillment_report.empty:
-                        st.markdown("---")
-                        st.subheader("满足报告 (Fulfillment Report) 预览")
-                        st.dataframe(fulfillment_report.head(10))
 
                 elif main_df is not None and main_df.empty:
                     st.error("🔴 执行流程终止，因为所有行都在数据清洗中被移除。请检查原始数据格式。")
@@ -307,3 +296,34 @@ if uploaded_file is not None:
             except Exception as e:
                 st.error(f"处理过程中发生未知错误: {e}")
                 st.exception(e) # 打印详细的错误堆栈信息，方便调试
+
+# --- 结果展示和下载 ---
+# 这是修改后的部分：现在它会检查 Session State 来决定是否显示下载按钮
+if st.session_state.processed:
+    st.header("第 3 步: 下载报告")
+    
+    col1, col2 = st.columns(2)
+    with col1:
+        st.download_button(
+            label="📥 下载主要报告",
+            data=st.session_state.main_report_bytes,
+            file_name=st.session_state.main_report_fname,
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            use_container_width=True
+        )
+    
+    if st.session_state.debug_report_bytes:
+         with col2:
+            st.download_button(
+                label="📥 下载 Debug 报告",
+                data=st.session_state.debug_report_bytes,
+                file_name=st.session_state.debug_report_fname,
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                use_container_width=True
+            )
+    
+    # 预览满足报告的前10行
+    if st.session_state.fulfillment_preview is not None and not st.session_state.fulfillment_preview.empty:
+        st.markdown("---")
+        st.subheader("满足报告 (Fulfillment Report) 预览")
+        st.dataframe(st.session_state.fulfillment_preview.head(10))
